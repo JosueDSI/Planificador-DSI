@@ -1,3 +1,5 @@
+venv/
+.venv/
 backend/venv/
 backend/.venv/
 backend/data/*.db
@@ -10,5 +12,8 @@ frontend/dist/
 .env
 .env.*
 !.env.example
+*.sql
+*.dump
+*.bak
 .DS_Store
 Thumbs.db

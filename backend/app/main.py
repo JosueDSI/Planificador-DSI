@@ -1,9 +1,11 @@
+import logging
 import os
 from contextlib import asynccontextmanager
 from threading import Lock
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from .database import Base, SessionLocal, engine
 from .routes import router
@@ -11,6 +13,7 @@ from .seed import cargar_demo
 
 _init_lock = Lock()
 _inicializado = False
+_logger = logging.getLogger("uvicorn.error")
 
 
 def inicializar_bd() -> None:
@@ -20,6 +23,14 @@ def inicializar_bd() -> None:
     with _init_lock:
         if _inicializado:
             return
+        motor = "PostgreSQL" if "postgresql" in engine.url.drivername else "SQLite"
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        _logger.info(
+            "BASE DE DATOS CONECTADA: %s (%s)",
+            motor,
+            engine.url.render_as_string(hide_password=True),
+        )
         Base.metadata.create_all(engine)
         db = SessionLocal()
         try:
