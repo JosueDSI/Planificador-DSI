@@ -31,7 +31,7 @@ function formatearDetalle(detail) {
   if (typeof detail === "string" && detail.trim()) return detail;
   if (Array.isArray(detail) && detail.length > 0) {
     return detail
-      .map((item) => (typeof item === "string" ? item : item?.msg))
+      .map((item) => (typeof item === "string" ? item : item?.msg?.replace(/^Value error,\s*/i, "")))
       .filter(Boolean)
       .join(". ");
   }
@@ -138,5 +138,10 @@ export const api = {
     pedir("/api/usuarios/recuperar-clave", {
       method: "POST",
       body: JSON.stringify({ usuario_id: usuarioId, nueva_clave: nuevaClave }),
+    }),
+  cambiarMiClave: (claveActual, nuevaClave) =>
+    pedir("/api/me/cambiar-clave", {
+      method: "POST",
+      body: JSON.stringify({ clave_actual: claveActual, nueva_clave: nuevaClave }),
     }),
 };

@@ -98,7 +98,7 @@ def cargar_demo(db: Session) -> None:
             hash_clave=clave_inicial,
             puesto_id=p_id,
             es_admin=es_adm,
-            debe_cambiar_clave=True,
+            debe_cambiar_clave=False,
         )
         db.add(usuario)
         usuarios[acceso] = usuario

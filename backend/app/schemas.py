@@ -1,6 +1,6 @@
 from datetime import date, time
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .auth_utils import validar_clave_robusta, validar_email_corporativo
 
@@ -66,23 +66,51 @@ class EstadoIn(BaseModel):
 
 class LoginIn(BaseModel):
     identificador: str = Field(min_length=3, max_length=160)
-    clave: str = Field(min_length=1)
+    clave: str = Field(min_length=1, max_length=255)
 
 
 class UsuarioCrearIn(BaseModel):
     nombre: str = Field(min_length=2, max_length=120)
     email: str = Field(min_length=5, max_length=160)
-    usuario_acceso: str | None = None
-    clave: str = Field(min_length=1)
+    usuario_acceso: str | None = Field(default=None, max_length=160)
+    clave: str = Field(min_length=10, max_length=128)
     puesto_id: int | None = None
     es_admin: bool = False
+
+    @field_validator("nombre")
+    @classmethod
+    def check_nombre(cls, v: str) -> str:
+        limpio = v.strip()
+        if len(limpio) < 2:
+            raise ValueError("El nombre debe tener al menos 2 caracteres.")
+        return limpio
 
     @field_validator("email")
     @classmethod
     def check_email(cls, v: str) -> str:
         return validar_email_corporativo(v)
 
+    @model_validator(mode="after")
+    def check_clave_robusta(self) -> "UsuarioCrearIn":
+        validar_clave_robusta(self.clave, self.email)
+        return self
+
 
 class RecuperarClaveIn(BaseModel):
     usuario_id: int
-    nueva_clave: str = Field(min_length=1)
+    nueva_clave: str = Field(min_length=10, max_length=128)
+
+    @field_validator("nueva_clave")
+    @classmethod
+    def check_nueva_clave(cls, v: str) -> str:
+        return validar_clave_robusta(v)
+
+
+class CambiarMiClaveIn(BaseModel):
+    clave_actual: str = Field(min_length=1, max_length=255)
+    nueva_clave: str = Field(min_length=10, max_length=128)
+
+    @field_validator("nueva_clave")
+    @classmethod
+    def check_nueva_clave(cls, v: str) -> str:
+        return validar_clave_robusta(v)

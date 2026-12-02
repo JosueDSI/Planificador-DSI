@@ -107,8 +107,13 @@ if ES_SQLITE:
         try:
             cursor.execute("PRAGMA table_info(usuario)")
             cols = [col[1] for col in cursor.fetchall()]
-            if cols and "debe_cambiar_clave" not in cols:
-                cursor.execute("ALTER TABLE usuario ADD COLUMN debe_cambiar_clave BOOLEAN DEFAULT 0")
+            if cols:
+                if "debe_cambiar_clave" not in cols:
+                    cursor.execute("ALTER TABLE usuario ADD COLUMN debe_cambiar_clave BOOLEAN DEFAULT 0")
+                if "intentos_fallidos" not in cols:
+                    cursor.execute("ALTER TABLE usuario ADD COLUMN intentos_fallidos INTEGER DEFAULT 0")
+                if "bloqueado_hasta" not in cols:
+                    cursor.execute("ALTER TABLE usuario ADD COLUMN bloqueado_hasta DATETIME")
         except Exception:
             pass
         cursor.close()

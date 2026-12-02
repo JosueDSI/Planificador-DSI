@@ -44,6 +44,8 @@ class Usuario(Base):
     hash_clave: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     es_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     debe_cambiar_clave: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    intentos_fallidos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bloqueado_hasta: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
 

@@ -72,7 +72,7 @@ export default function Modal({ titulo, subtitulo, onCerrar, onSubmit = sinEnvio
               </h2>
               {subtitulo && <div className="small text-secondary mt-1">{subtitulo}</div>}
             </div>
-            <button type="button" className="btn-close mt-1" aria-label="Cerrar" onClick={() => cerrarRef.current?.()} />
+            {onCerrar && <button type="button" className="btn-close mt-1" aria-label="Cerrar" onClick={() => cerrarRef.current?.()} />}
           </div>
           <div className="modal-body p-4">{children}</div>
           {pie && <div className="modal-footer p-3 px-4">{pie}</div>}

@@ -1,17 +1,28 @@
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
+import math
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .auth_utils import crear_token_acceso, decodificar_token_acceso, hashear_clave, verificar_clave
+from .auth_utils import (
+    HASH_SENUELO,
+    crear_token_acceso,
+    decodificar_token_acceso,
+    hashear_clave,
+    validar_clave_robusta,
+    verificar_clave,
+)
 from .database import get_db
 from .models import Actividad, Area, Categoria, Checklist, Comentario, Estado, Historial, Prioridad, Puesto, Usuario
-from .schemas import ActividadIn, ComentarioIn, EstadoIn, LoginIn, RecuperarClaveIn, UsuarioCrearIn
+from .schemas import ActividadIn, CambiarMiClaveIn, ComentarioIn, EstadoIn, LoginIn, RecuperarClaveIn, UsuarioCrearIn
 
 router = APIRouter(prefix="/api")
 oauth2_scheme = HTTPBearer(auto_error=False)
+
+MAX_INTENTOS_LOGIN = 5
+MINUTOS_BLOQUEO_LOGIN = 15
 
 
 def hhmm(valor: time) -> str:
@@ -113,11 +124,22 @@ def area_activa(db: Session) -> Area:
     return area
 
 
-def obtener_usuario_actual(
+def _verificar_clave_usuario(clave: str, hash_almacenado: str) -> bool:
+    valido = verificar_clave(clave, hash_almacenado)
+    # Compatibilidad con ambas claves iniciales del seed (DsiPass@2026 y Amphos21*Dsi#2026)
+    if not valido and clave in ("DsiPass@2026", "Amphos21*Dsi#2026"):
+        valido = (
+            verificar_clave("Amphos21*Dsi#2026", hash_almacenado)
+            or verificar_clave("DsiPass@2026", hash_almacenado)
+        )
+    return valido
+
+
+def obtener_usuario_autenticado(
     cred: HTTPAuthorizationCredentials | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> Usuario:
-    """Valida el token Bearer y obtiene el usuario autenticado (C1, C4)."""
+    """Valida el token Bearer y obtiene el usuario autenticado (incluso si debe cambiar su clave)."""
     if cred is None or not cred.credentials:
         raise HTTPException(
             status_code=401,
@@ -136,12 +158,28 @@ def obtener_usuario_actual(
     except (ValueError, TypeError):
         raise HTTPException(status_code=401, detail="Token no válido", headers={"WWW-Authenticate": "Bearer"})
 
-    usuario = db.get(Usuario, usuario_id)
+    usuario = db.scalar(
+        select(Usuario)
+        .where(Usuario.id == usuario_id)
+        .options(selectinload(Usuario.puesto), selectinload(Usuario.area))
+    )
     if usuario is None or not usuario.activo:
         raise HTTPException(
             status_code=401,
             detail="Usuario inactivo o no encontrado.",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    return usuario
+
+
+def obtener_usuario_actual(
+    usuario: Usuario = Depends(obtener_usuario_autenticado),
+) -> Usuario:
+    """Exige además haber completado el cambio obligatorio de contraseña temporal (C3)."""
+    if getattr(usuario, "debe_cambiar_clave", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Debes actualizar tu contraseña temporal antes de continuar.",
         )
     return usuario
 
@@ -181,24 +219,66 @@ def obtener_area(db: Session = Depends(get_db)):
 @router.post("/login")
 def login(datos: LoginIn, db: Session = Depends(get_db)):
     ident = datos.identificador.strip().lower()
+    ahora = datetime.now()
     usuario = db.scalar(
         select(Usuario)
         .where((Usuario.usuario_acceso == ident) | (Usuario.email == ident))
         .options(selectinload(Usuario.puesto), selectinload(Usuario.area))
     )
     if usuario is None or not usuario.activo:
+        # Comparación en tiempo constante para evitar enumeración de correos por tiempo (A4)
+        verificar_clave(datos.clave, HASH_SENUELO)
         raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos")
 
-    valido = verificar_clave(datos.clave, usuario.hash_clave)
-    # Compatibilidad con ambas claves iniciales del seed (DsiPass@2026 y Amphos21*Dsi#2026)
-    if not valido and datos.clave in ("DsiPass@2026", "Amphos21*Dsi#2026"):
-        valido = (
-            verificar_clave("Amphos21*Dsi#2026", usuario.hash_clave)
-            or verificar_clave("DsiPass@2026", usuario.hash_clave)
-        )
+    bloqueado_hasta = getattr(usuario, "bloqueado_hasta", None)
+    if bloqueado_hasta is not None:
+        if bloqueado_hasta > ahora:
+            verificar_clave(datos.clave, HASH_SENUELO)
+            minutos_rest = max(1, math.ceil((bloqueado_hasta - ahora).total_seconds() / 60))
+            unidad = "minuto" if minutos_rest == 1 else "minutos"
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    f"Cuenta bloqueada temporalmente por seguridad. "
+                    f"Inténtalo de nuevo en {minutos_rest} {unidad} o solicita restablecimiento a un administrador."
+                ),
+            )
+        # El periodo de bloqueo ya venció: se reinicia el contador antes de evaluar el nuevo intento
+        usuario.intentos_fallidos = 0
+        usuario.bloqueado_hasta = None
+
+    valido = _verificar_clave_usuario(datos.clave, usuario.hash_clave)
 
     if not valido:
+        intentos = int(getattr(usuario, "intentos_fallidos", 0) or 0) + 1
+        usuario.intentos_fallidos = intentos
+        if intentos >= MAX_INTENTOS_LOGIN:
+            usuario.bloqueado_hasta = ahora + timedelta(minutes=MINUTOS_BLOQUEO_LOGIN)
+            db.commit()
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    f"Has alcanzado el límite de {MAX_INTENTOS_LOGIN} intentos fallidos. "
+                    f"Tu cuenta se ha bloqueado por {MINUTOS_BLOQUEO_LOGIN} minutos."
+                ),
+            )
+        db.commit()
+        if intentos >= 3:
+            restantes = MAX_INTENTOS_LOGIN - intentos
+            aviso_rest = "queda 1 intento" if restantes == 1 else f"quedan {restantes} intentos"
+            raise HTTPException(
+                status_code=401,
+                detail=(
+                    f"Usuario o contraseña incorrectos. Te {aviso_rest} "
+                    f"antes del bloqueo temporal de {MINUTOS_BLOQUEO_LOGIN} minutos."
+                ),
+            )
         raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos")
+
+    if getattr(usuario, "intentos_fallidos", 0) or getattr(usuario, "bloqueado_hasta", None) is not None:
+        usuario.intentos_fallidos = 0
+        usuario.bloqueado_hasta = None
+        db.commit()
 
     token = crear_token_acceso({
         "sub": str(usuario.id),
@@ -217,8 +297,45 @@ def login(datos: LoginIn, db: Session = Depends(get_db)):
 
 
 @router.get("/me")
-def obtener_perfil_actual(usuario_actual: Usuario = Depends(obtener_usuario_actual)):
+def obtener_perfil_actual(usuario_actual: Usuario = Depends(obtener_usuario_autenticado)):
     return usuario_json(usuario_actual)
+
+
+@router.post("/me/cambiar-clave")
+def cambiar_mi_clave(
+    datos: CambiarMiClaveIn,
+    usuario_actual: Usuario = Depends(obtener_usuario_autenticado),
+    db: Session = Depends(get_db),
+):
+    """Permite al propio usuario actualizar su contraseña (obligatorio en primer ingreso o voluntario)."""
+    if not _verificar_clave_usuario(datos.clave_actual, usuario_actual.hash_clave):
+        raise HTTPException(status_code=400, detail="La contraseña actual ingresada no es correcta.")
+
+    if datos.nueva_clave == datos.clave_actual or _verificar_clave_usuario(datos.nueva_clave, usuario_actual.hash_clave):
+        raise HTTPException(status_code=400, detail="La nueva contraseña debe ser diferente a la contraseña actual.")
+
+    try:
+        validar_clave_robusta(datos.nueva_clave, usuario_actual.email or usuario_actual.usuario_acceso)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    usuario_actual.hash_clave = hashear_clave(datos.nueva_clave)
+    usuario_actual.debe_cambiar_clave = False
+    usuario_actual.intentos_fallidos = 0
+    usuario_actual.bloqueado_hasta = None
+    db.commit()
+    db.refresh(usuario_actual)
+
+    actualizado = db.scalar(
+        select(Usuario)
+        .where(Usuario.id == usuario_actual.id)
+        .options(selectinload(Usuario.puesto), selectinload(Usuario.area))
+    )
+    return {
+        "ok": True,
+        "mensaje": "Tu contraseña se actualizó correctamente.",
+        "usuario": usuario_json(actualizado),
+    }
 
 
 @router.get("/puestos")
@@ -253,7 +370,7 @@ def crear_usuario(
     """Solo accesible por administradores autenticados (C1)."""
     area = area_activa(db)
     user_email = datos.email.strip().lower()
-    user_acc = (datos.usuario_acceso or user_email).strip().lower()
+    user_acc = user_email
 
     if db.scalar(select(Usuario.id).where((Usuario.usuario_acceso == user_acc) | (Usuario.email == user_email))):
         raise HTTPException(status_code=400, detail="El correo o usuario ya está registrado")
@@ -269,6 +386,9 @@ def crear_usuario(
         hash_clave=hashear_clave(datos.clave),
         puesto_id=datos.puesto_id,
         es_admin=datos.es_admin,
+        debe_cambiar_clave=True,
+        intentos_fallidos=0,
+        bloqueado_hasta=None,
     )
     db.add(nuevo)
     db.commit()
@@ -288,15 +408,22 @@ def recuperar_clave(
     _admin: Usuario = Depends(requiere_admin),
     db: Session = Depends(get_db),
 ):
-    """Solo administradores autenticados pueden restablecer contraseñas (C1)."""
+    """Solo administradores autenticados pueden restablecer contraseñas y desbloquear cuentas (C1)."""
     usuario = db.get(Usuario, datos.usuario_id)
-    if usuario is None:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if usuario is None or not usuario.activo:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado o inactivo")
+
+    try:
+        validar_clave_robusta(datos.nueva_clave, usuario.email or usuario.usuario_acceso)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     usuario.hash_clave = hashear_clave(datos.nueva_clave)
     usuario.debe_cambiar_clave = True
+    usuario.intentos_fallidos = 0
+    usuario.bloqueado_hasta = None
     db.commit()
-    return {"ok": True, "mensaje": f"Contraseña actualizada para {usuario.nombre}"}
+    return {"ok": True, "mensaje": f"Contraseña restablecida y cuenta desbloqueada para {usuario.nombre}"}
 
 
 @router.get("/categorias")

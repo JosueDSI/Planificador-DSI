@@ -32,6 +32,11 @@ def inicializar_bd() -> None:
             engine.url.render_as_string(hide_password=True),
         )
         Base.metadata.create_all(engine)
+        if "postgresql" in engine.url.drivername:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE usuario ADD COLUMN IF NOT EXISTS debe_cambiar_clave BOOLEAN NOT NULL DEFAULT FALSE"))
+                conn.execute(text("ALTER TABLE usuario ADD COLUMN IF NOT EXISTS intentos_fallidos INTEGER NOT NULL DEFAULT 0"))
+                conn.execute(text("ALTER TABLE usuario ADD COLUMN IF NOT EXISTS bloqueado_hasta TIMESTAMP WITHOUT TIME ZONE NULL"))
         db = SessionLocal()
         try:
             cargar_demo(db)

@@ -6,7 +6,14 @@ import os
 import re
 import time
 
-ESPECIALES = re.compile(r"[\W_]")
+MIN_LONGITUD_CLAVE = 10
+DOMINIO_CORPORATIVO = "amphos21.com"
+
+RE_MAYUSCULA = re.compile(r"[A-ZÁÉÍÓÚÑ]")
+RE_MINUSCULA = re.compile(r"[a-záéíóúñ]")
+RE_NUMERO = re.compile(r"\d")
+RE_SIMBOLO = re.compile(r"[^A-Za-zÁÉÍÓÚÑáéíóúñ0-9\s]")
+
 SECRET_KEY = os.getenv("SECRET_KEY", "amphos21-planificador-dsi-token-secret-key-2026")
 
 
@@ -71,14 +78,39 @@ def verificar_clave(clave: str, hash_almacenado: str) -> bool:
     return hmac.compare_digest(h, calculado)
 
 
-def validar_clave_robusta(clave: str) -> None:
-    if not clave or len(clave.strip()) < 1:
-        raise ValueError("La contraseña no puede estar vacía.")
+# Hash señuelo precalculado al iniciar para comparación en tiempo constante cuando el usuario no existe (A4)
+HASH_SENUELO = hashear_clave("Senuelo*AntiEnumeracion#2026")
+
+
+def validar_clave_robusta(clave: str, identificador: str = "") -> str:
+    """Valida requisitos de contraseña según política ISO 27001 acordada."""
+    if not clave or len(clave) < MIN_LONGITUD_CLAVE:
+        raise ValueError(f"La contraseña debe tener al menos {MIN_LONGITUD_CLAVE} caracteres.")
+    if any(ch.isspace() for ch in clave):
+        raise ValueError("La contraseña no debe contener espacios en blanco.")
+    if not RE_MAYUSCULA.search(clave):
+        raise ValueError("La contraseña debe incluir al menos una letra mayúscula.")
+    if not RE_MINUSCULA.search(clave):
+        raise ValueError("La contraseña debe incluir al menos una letra minúscula.")
+    if not RE_NUMERO.search(clave):
+        raise ValueError("La contraseña debe incluir al menos un número.")
+    if not RE_SIMBOLO.search(clave):
+        raise ValueError("La contraseña debe incluir al menos un símbolo especial (ej. @ # * $ ! %).")
+
+    ident_limpio = (identificador or "").strip().lower()
+    if ident_limpio:
+        clave_baja = clave.lower()
+        parte_local = ident_limpio.split("@", 1)[0]
+        if ident_limpio in clave_baja or (len(parte_local) >= 3 and parte_local in clave_baja):
+            raise ValueError("La contraseña no puede contener tu usuario ni correo corporativo.")
+
+    return clave
 
 
 def validar_email_corporativo(email: str) -> str:
+    """Exige formato válido y dominio estricto @amphos21.com."""
     email = email.strip().lower()
-    patron = r"^[\w\.-]+@[\w\.-]+\.[a-zA-Z]{2,}$"
+    patron = rf"^[a-z0-9][\w\.\-]*@{re.escape(DOMINIO_CORPORATIVO)}$"
     if not re.match(patron, email):
-        raise ValueError("Ingrese un correo corporativo válido (ej. usuario@amphos21.com).")
+        raise ValueError(f"Solo se permiten correos corporativos @{DOMINIO_CORPORATIVO} (ej. usuario@{DOMINIO_CORPORATIVO}).")
     return email

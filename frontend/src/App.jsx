@@ -1,7 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, clearAuthToken, getAuthToken } from "./api";
 import ActividadModal from "./components/ActividadModal";
-import { CrearUsuarioModal, RestablecerClaveModal } from "./components/AdminModals";
+import { CambiarMiClaveModal, CrearUsuarioModal, RestablecerClaveModal } from "./components/AdminModals";
 import Agenda from "./components/Agenda";
 import DashboardSkeleton from "./components/DashboardSkeleton";
 import Icono from "./components/Icono";
@@ -137,7 +137,11 @@ export default function App() {
       .then((usuario) => {
         setUsuarioActual(usuario);
         guardarSesion(usuario);
-        cargar();
+        if (usuario.debe_cambiar_clave) {
+          setCarga({ cargando: false, error: "" });
+        } else {
+          cargar();
+        }
       })
       .catch(() => {
         cerrarSesion();
@@ -180,11 +184,32 @@ export default function App() {
     (usuario) => {
       setUsuarioActual(usuario);
       guardarSesion(usuario);
+      if (usuario.debe_cambiar_clave) {
+        setCarga({ cargando: false, error: "" });
+        return;
+      }
       setMostrarSkeleton(true);
       programar(() => setMostrarSkeleton(false), 750);
       cargar({ silencioso: Boolean(catalogo) });
     },
     [cargar, catalogo, programar]
+  );
+
+  const alCambiarMiClave = useCallback(
+    (usuarioActualizado, mensaje) => {
+      const eraObligatorio = Boolean(usuarioActual?.debe_cambiar_clave);
+      const siguiente = usuarioActualizado || { ...usuarioActual, debe_cambiar_clave: false };
+      setUsuarioActual(siguiente);
+      guardarSesion(siguiente);
+      setModalAdmin(null);
+      notificar(mensaje || "Contraseña actualizada correctamente");
+      if (eraObligatorio) {
+        setMostrarSkeleton(true);
+        programar(() => setMostrarSkeleton(false), 750);
+        cargar();
+      }
+    },
+    [cargar, notificar, programar, usuarioActual]
   );
 
   // ---------- Filtrado y métricas (memoizados) ----------
@@ -284,6 +309,22 @@ export default function App() {
     );
   }
 
+  if (usuarioActual.debe_cambiar_clave) {
+    return (
+      <>
+        <main className="login-fondo">
+          <CambiarMiClaveModal
+            obligatorio
+            usuario={usuarioActual}
+            onActualizada={alCambiarMiClave}
+            onCerrarSesion={cerrarSesion}
+          />
+        </main>
+        <PilaAvisos avisos={avisos} onCerrar={cerrarAviso} />
+      </>
+    );
+  }
+
   if (mostrarSkeleton || (!catalogo && carga.cargando)) {
     return <DashboardSkeleton />;
   }
@@ -367,6 +408,16 @@ export default function App() {
                 <div className="usuario-email text-truncate">{usuarioActual.email || usuarioActual.usuario_acceso}</div>
               </div>
             </div>
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
+              onClick={() => setModalAdmin("miClave")}
+              aria-label="Cambiar mi contraseña"
+              title="Cambiar mi contraseña"
+            >
+              <Icono nombre="key" />
+              <span className="d-none d-xl-inline">Mi clave</span>
+            </button>
             <button type="button" className="btn btn-outline-danger btn-sm d-inline-flex align-items-center gap-1" onClick={cerrarSesion} aria-label="Cerrar sesión" title="Cerrar sesión">
               <Icono nombre="logout" />
               <span className="d-none d-sm-inline">Salir</span>
@@ -561,6 +612,13 @@ export default function App() {
         <CrearUsuarioModal puestos={catalogo.puestos} onCerrar={() => setModalAdmin(null)} onCreado={() => cargar({ silencioso: true })} />
       )}
       {modalAdmin === "clave" && <RestablecerClaveModal usuarios={catalogo.usuarios} onCerrar={() => setModalAdmin(null)} />}
+      {modalAdmin === "miClave" && (
+        <CambiarMiClaveModal
+          usuario={usuarioActual}
+          onCerrar={() => setModalAdmin(null)}
+          onActualizada={alCambiarMiClave}
+        />
+      )}
 
       <PilaAvisos avisos={avisos} onCerrar={cerrarAviso} />
     </>
